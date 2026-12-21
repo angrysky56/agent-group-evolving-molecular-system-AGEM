@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "build": "tsc",
-    "test": "vitest run",
+    "test": "npm run test:engine && npm run test:backend",
+    "test:engine": "vitest run",
+    "test:backend": "npm run build && npm --prefix interface/backend test",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit"
   },

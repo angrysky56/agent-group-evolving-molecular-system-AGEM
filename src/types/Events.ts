@@ -349,11 +349,10 @@ export interface LumpabilityAuditCompleteEvent {
 /**
  * LumpabilityWeakCompressionEvent — emitted ONLY when classification = 'weak'.
  *
- * This event drives the recovery feedback loop: ObstructionHandler can subscribe
- * and trigger lcm_expand to re-inject lost context from the ImmutableStore.
- *
- * The sourceEntryIds field enables targeted recovery — the handler knows exactly
- * which original entries need to be re-expanded.
+ * PriceEvolver penalizes recently created edges and the dashboard shows a
+ * warning. Nothing re-expands the sources automatically: they stay intact in the
+ * ImmutableStore, lcm_grep searches them directly, and `sourceEntryIds` names
+ * them for a caller that wants lcm_expand.
  */
 export interface LumpabilityWeakCompressionEvent {
   readonly type: "lumpability:weak-compression";

@@ -25,7 +25,11 @@ import { EventEmitter } from "node:events";
 import type { IEmbedder, ITokenCounter, SummaryNode, LCMEntry, EscalationLevel } from "../lcm/interfaces.js";
 import type { LumpabilityConfig, AuditResult, LumpabilityClassification, IValueKernelChecker, VKCheckResult } from "./interfaces.js";
 import { DEFAULT_LUMPABILITY_CONFIG, AxiomLossError } from "./interfaces.js";
-import { computeEntropyProfile, computeCentroidSimilarity } from "./entropyProfile.js";
+import {
+  computeEntropyProfile,
+  computeCentroidSimilarity,
+  segmentForAudit,
+} from "./entropyProfile.js";
 
 // ---------------------------------------------------------------------------
 // LumpabilityAuditor class
@@ -83,7 +87,7 @@ export class LumpabilityAuditor extends EventEmitter {
    * Algorithm:
    *   1. Extract text content from source entries.
    *   2. Compute entropy profile of source entries.
-   *   3. Compute entropy profile of summary content (treated as single text).
+   *   3. Compute entropy profile of summary content, split the same way.
    *   4. Compute entropy preservation ratio = H(summary) / H(sources).
    *   5. Compute centroid similarity.
    *   6. Select threshold based on escalation level.
@@ -112,14 +116,14 @@ export class LumpabilityAuditor extends EventEmitter {
 
       if (!vkCheck.isValid) {
         this.emit("lumpability:axiom-loss", {
+          type: "lumpability:axiom-loss",
           summaryNodeId: summaryNode.id,
           lostAxioms: vkCheck.lostAxioms,
           axiomScores: vkCheck.axiomScores,
           preservationScore: vkCheck.preservationScore,
         });
 
-        // Throw AxiomLossError — ObstructionHandler catches this and triggers
-        // lcm_expand recovery with the lost axioms injected into the retry prompt.
+        // The orchestrator catches this and discards the summary.
         throw new AxiomLossError(
           summaryNode.id,
           vkCheck.lostAxioms,
@@ -128,17 +132,17 @@ export class LumpabilityAuditor extends EventEmitter {
       }
     }
 
-    // Step 2: Compute source entropy profile.
+    // Step 2: Compute source entropy profile, sentence by sentence.
     const sourceProfile = await computeEntropyProfile(
-      sourceTexts,
+      segmentForAudit(sourceTexts),
       this.#embedder,
       this.#tokenCounter,
     );
 
     // Step 3: Compute summary entropy profile.
-    // Treat summary as a single text for embedding.
+    // Same units as the source; see segmentForAudit.
     const summaryProfile = await computeEntropyProfile(
-      [summaryNode.content],
+      segmentForAudit([summaryNode.content]),
       this.#embedder,
       this.#tokenCounter,
     );
@@ -181,9 +185,16 @@ export class LumpabilityAuditor extends EventEmitter {
     };
 
     // Step 9: Emit events.
-    this.emit("lumpability:audit-complete", result);
+    // `type` is what EventBus routes on; without it every event was dropped.
+    this.emit("lumpability:audit-complete", {
+      ...result,
+      type: "lumpability:audit-complete",
+    });
     if (classification === "weak") {
-      this.emit("lumpability:weak-compression", result);
+      this.emit("lumpability:weak-compression", {
+        ...result,
+        type: "lumpability:weak-compression",
+      });
     }
 
     // Step 10: Store in history (ring buffer).

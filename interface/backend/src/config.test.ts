@@ -89,4 +89,12 @@ describe("ConfigService — update and Zod schema re-validation", () => {
       } as any),
     ).toBe(true);
   });
+
+  it("refuses values that would inject lines into .env", () => {
+    const before = settings.all.OLLAMA_BASE_URL;
+    expect(
+      settings.update({ OLLAMA_BASE_URL: "http://x\nHOST=0.0.0.0" } as any),
+    ).toBe(false);
+    expect(settings.all.OLLAMA_BASE_URL).toBe(before);
+  });
 });

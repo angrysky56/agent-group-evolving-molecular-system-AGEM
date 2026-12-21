@@ -12,8 +12,35 @@
 
 import type { IEmbedder, ITokenCounter } from "../lcm/interfaces.js";
 import { embeddingEntropy, cosineSimilarity } from "../soc/entropy.js";
-import { EMBEDDING_DIM } from "../lcm/interfaces.js";
 import type { EntropyProfile } from "./interfaces.js";
+
+// ---------------------------------------------------------------------------
+// segmentForAudit
+// ---------------------------------------------------------------------------
+
+/** Most sentences embedded per side of one audit. */
+const MAX_AUDIT_UNITS = 128;
+
+/**
+ * segmentForAudit — split texts into the sentence units an audit compares.
+ *
+ * Entropy is a property of a SET of vectors, and one vector always has entropy
+ * 0. Profiling a summary as a single text therefore scored every compaction as
+ * total loss. Both sides must be cut into the same kind of unit for the ratio
+ * to mean anything. Long inputs are sampled evenly to bound embedding cost.
+ */
+export function segmentForAudit(texts: readonly string[]): string[] {
+  const units = texts
+    .flatMap((text) => text.split(/(?<=[.!?])\s+|\n+/))
+    .map((unit) => unit.trim())
+    .filter((unit) => /[\p{L}\p{N}]/u.test(unit));
+  if (units.length <= MAX_AUDIT_UNITS) return units;
+  const step = units.length / MAX_AUDIT_UNITS;
+  return Array.from(
+    { length: MAX_AUDIT_UNITS },
+    (_, i) => units[Math.floor(i * step)]!,
+  );
+}
 
 // ---------------------------------------------------------------------------
 // computeEntropyProfile
@@ -42,27 +69,31 @@ export async function computeEntropyProfile(
   if (texts.length === 0) {
     return {
       entropy: 0,
-      centroid: new Float64Array(EMBEDDING_DIM),
+      centroid: new Float64Array(0),
       count: 0,
       totalTokens: 0,
     };
   }
 
   // Step 1: Embed each text individually.
-  const embeddings: Float64Array[] = [];
-  for (const text of texts) {
-    const embedding = await embedder.embed(text);
-    embeddings.push(embedding);
+  let embeddings: Float64Array[] = [];
+  if (embedder.embedBatch) {
+    embeddings = await embedder.embedBatch([...texts]);
+  } else {
+    for (const text of texts) embeddings.push(await embedder.embed(text));
   }
 
   // Step 2: Compute centroid (element-wise mean).
-  const centroid = new Float64Array(EMBEDDING_DIM);
+  // Use the provider's own dimension: a fixed 384 silently dropped most of a
+  // 768- or 2048-dimensional vector.
+  const dimension = embeddings[0]!.length;
+  const centroid = new Float64Array(dimension);
   for (const emb of embeddings) {
-    for (let i = 0; i < EMBEDDING_DIM; i++) {
+    for (let i = 0; i < dimension; i++) {
       centroid[i]! += emb[i]!;
     }
   }
-  for (let i = 0; i < EMBEDDING_DIM; i++) {
+  for (let i = 0; i < dimension; i++) {
     centroid[i]! /= embeddings.length;
   }
 

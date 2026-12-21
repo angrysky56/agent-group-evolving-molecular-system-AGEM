@@ -87,7 +87,7 @@ describe("LumpabilityAuditor", () => {
     // but the audit pipeline should complete without error.
     expect(typeof result.entropyPreservationRatio).toBe("number");
     expect(typeof result.centroidSimilarity).toBe("number");
-    expect(result.threshold).toBe(0.70); // L1 default
+    expect(result.threshold).toBe(0.40); // L1 default
   });
 
   it("T2: classifies heavily truncated L3 summary correctly", async () => {
@@ -192,5 +192,47 @@ describe("LumpabilityAuditor", () => {
     const config = auditor.getConfig();
     expect(config.l1EntropyThreshold).toBe(0.99);
     expect(config.l2EntropyThreshold).toBe(0.40); // default
+  });
+
+  it("T9: separates a broad summary from one that dropped most of the content", async () => {
+    // Regression: the summary was profiled as one vector, whose entropy is
+    // always 0, so nothing could ever be classified as strong.
+    const sentences = Array.from(
+      { length: 12 },
+      (_, i) => `Position ${i} commits to its own distinct claim.`,
+    );
+    const entries = [
+      makeEntry("a", sentences.slice(0, 6).join(" "), 0),
+      makeEntry("b", sentences.slice(6).join(" "), 1),
+    ];
+    const auditor = new LumpabilityAuditor(embedder, tokenCounter, {
+      minCentroidSimilarity: -1, // MockEmbedder vectors carry no meaning
+    });
+    const audit = (content: string) =>
+      auditor.audit(makeSummary("s", content, ["a", "b"]), entries, 1);
+
+    const events: Array<{ type?: string }> = [];
+    auditor.on("lumpability:weak-compression", (e) => events.push(e));
+    expect((await audit(sentences.join(" "))).entropyPreservationRatio).toBeCloseTo(1);
+    expect((await audit(sentences.join(" "))).classification).toBe("strong");
+    expect((await audit(sentences[0]!)).classification).toBe("weak");
+    // EventBus routes on `type`.
+    expect(events.map((e) => e.type)).toEqual(["lumpability:weak-compression"]);
+  });
+
+  it("T10: uses the whole vector whatever the embedding dimension", async () => {
+    const wide = {
+      embed: async (text: string) => {
+        const v = new Float64Array(1024);
+        v[500 + (text.length % 100)] = 1; // nothing in the first 384
+        return v;
+      },
+    };
+    const result = await new LumpabilityAuditor(wide, tokenCounter).audit(
+      makeSummary("s", "One. Three.", ["a"]),
+      [makeEntry("a", "One. Three.", 0)],
+      1,
+    );
+    expect(result.centroidSimilarity).toBeCloseTo(1);
   });
 });

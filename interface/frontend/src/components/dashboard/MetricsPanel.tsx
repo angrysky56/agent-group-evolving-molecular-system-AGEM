@@ -220,7 +220,7 @@ export function MetricsPanel() {
                 Avg Entropy Preservation
               </span>
               <span className="metrics-panel__stat-value">
-                {isNaN(state.lumpability.avg_entropy_preservation)
+                {state.lumpability.avg_entropy_preservation === null
                   ? "—"
                   : state.lumpability.avg_entropy_preservation.toFixed(3)}
               </span>

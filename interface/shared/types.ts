@@ -120,7 +120,7 @@ export interface AgemStateSnapshot {
   };
   lumpability?: {
     weak_compression_rate: number;
-    avg_entropy_preservation: number;
+    avg_entropy_preservation: number | null;
     last_classification: "strong" | "weak" | "degenerate" | null;
   };
   evolution?: {

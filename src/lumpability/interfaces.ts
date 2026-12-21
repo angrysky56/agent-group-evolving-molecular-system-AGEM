@@ -72,10 +72,16 @@ export interface LumpabilityConfig {
 
 /**
  * DEFAULT_LUMPABILITY_CONFIG — production defaults.
- * Calibrated to flag genuine information loss while tolerating normal compression artifacts.
+ *
+ * L1 was 0.70 while every ratio was 0, so it had never been exercised. Measured
+ * on the four files in corpora/ with nomic-embed-text and qwen3-embedding:0.6b:
+ * LLM summaries scored 0.47-0.90, and text that had dropped most of the content
+ * scored 0-0.34. That is a small sample; re-measure before relying on it for
+ * very different material. These metrics detect lost breadth, NOT a summary of
+ * the wrong document, which can score as high as a faithful one.
  */
 export const DEFAULT_LUMPABILITY_CONFIG: LumpabilityConfig = {
-  l1EntropyThreshold: 0.70,
+  l1EntropyThreshold: 0.40,
   l2EntropyThreshold: 0.40,
   l3EntropyThreshold: 0.15,
   counterfactualProbeCount: 0,
@@ -194,8 +200,8 @@ export interface VKCheckResult {
 /**
  * AxiomLossError — thrown when VK axioms are lost during compaction.
  *
- * The ObstructionHandler catches this and triggers lcm_expand recovery,
- * explicitly injecting the lost axioms into the re-summarization prompt.
+ * The orchestrator catches this and discards the summary. The source entries
+ * are untouched in the ImmutableStore, so nothing has to be recovered.
  */
 export class AxiomLossError extends Error {
   readonly summaryNodeId: string;

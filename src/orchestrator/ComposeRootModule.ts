@@ -417,9 +417,8 @@ export class Orchestrator {
   /**
    * #wireLumpabilityEvents — forward lumpability auditor events to EventBus.
    *
-   * Also subscribes to 'lumpability:weak-compression' for triggering recovery:
-   * when weak lumpability is detected, the ObstructionHandler's existing
-   * feedback loop can use lcm_expand to re-inject lost context.
+   * PriceEvolver and the dashboard consume 'lumpability:weak-compression'.
+   * No automatic recovery is needed: compaction never removes source entries.
    */
   #wireLumpabilityEvents(): void {
     this.lumpabilityAuditor.on(
@@ -436,9 +435,8 @@ export class Orchestrator {
       },
     );
 
-    // VK axiom loss — critical event. Forward to EventBus for logging
-    // and ObstructionHandler recovery. The AxiomLossError thrown by the
-    // auditor halts compaction; this event provides diagnostic data.
+    // VK axiom loss — critical event. The AxiomLossError thrown by the auditor
+    // makes compaction discard the summary; this event is diagnostic data.
     this.lumpabilityAuditor.on("lumpability:axiom-loss", (event: AnyEvent) => {
       void this.eventBus.emit(event);
       console.warn(
@@ -737,15 +735,22 @@ export class Orchestrator {
      * and builds an actual hierarchy in the DAG instead of repeatedly
      * flattening the whole history.
      */
+    // Read from the DAG rather than tracked separately, so it survives a session
+    // restore. A private set did not: every reload paid to re-summarize the
+    // whole history and added a duplicate summary.
+    const consolidatedEntryIds = new Set(
+      this.lcmDag.snapshot().flatMap((node) => node.originalEntryIds),
+    );
     const unconsolidated = allEntries.filter(
-      (e) => !this.#consolidatedEntryIds.has(e.id),
+      (e) => !consolidatedEntryIds.has(e.id),
     );
     const newTokens = unconsolidated.reduce((sum, e) => sum + e.tokenCount, 0);
 
     const settled =
       this.#currentRegime === "stable" || this.#currentRegime === "transitioning";
     const atCeiling = estimatedTokens >= this.#lcmCompactionCeilingTokens;
-    const worthConsolidating = newTokens >= this.#lcmCompactionMinNewTokens;
+    const worthConsolidating =
+      newTokens >= this.#lcmCompactionMinNewTokens + this.#rejectedTokens();
 
     const shouldCompact = worthConsolidating && (settled || atCeiling);
 
@@ -765,13 +770,47 @@ export class Orchestrator {
     }
     if (result.level > 0) {
       const originalEntryIds = unconsolidated.map((e) => e.id);
-      // Mark folded-in entries so the next consolidation covers only what is
-      // genuinely new. Without this the trigger can never un-fire.
-      for (const id of originalEntryIds) this.#consolidatedEntryIds.add(id);
+      const summaryNode: SummaryNode = {
+        id: `summary-${uuidv7()}`,
+        content: result.output,
+        originalEntryIds,
+        createdAt: Date.now(),
+        version: 1,
+        metrics: {
+          level: result.level,
+          inputTokens: result.inputTokens,
+          outputTokens: result.outputTokens,
+          compressorUsed: result.compressorUsed,
+        },
+        metricHistory: [],
+        intermediateCompressions: [],
+      };
+
+      // Audit before committing, against exactly what was summarized. A summary
+      // that lost an axiom is dropped and the cycle goes on: the sources are
+      // still in the store, so failing the whole run would gain nothing.
+      let accepted = true;
+      try {
+        await this.auditCompaction(
+          summaryNode,
+          unconsolidated,
+          result.level as EscalationLevel,
+          signal,
+        );
+      } catch (err) {
+        if (!(err instanceof AxiomLossError)) throw err;
+        accepted = false;
+        this.#rejectedCompaction = {
+          store,
+          tokens: newTokens,
+        };
+        console.warn(`[ORCH] Discarded compaction: ${err.message}`);
+      }
 
       // Generate reflections at compaction (Move C1)
       let reflections: Array<{ question: string; answer: string }> = [];
       if (
+        accepted &&
         this.#compressor &&
         typeof this.#compressor.generateReflections === "function"
       ) {
@@ -784,22 +823,7 @@ export class Orchestrator {
         }
       }
 
-      const summaryNode: SummaryNode = {
-        id: `summary-${uuidv7()}`,
-        content: result.output,
-        originalEntryIds,
-        createdAt: Date.now(),
-        version: 1,
-        metrics: {
-          level: result.level,
-          inputTokens: result.inputTokens,
-          outputTokens: result.outputTokens,
-          compressorUsed: result.compressorUsed,
-          reflections,
-        },
-        metricHistory: [],
-        intermediateCompressions: [],
-      };
+      summaryNode.metrics.reflections = reflections;
 
       // Seed reflection question embeddings in the active subgraph cache
       const active = this.subgraphRegistry.activeSubgraph;
@@ -818,25 +842,12 @@ export class Orchestrator {
         }
       }
 
-      this.lcmDag.addSummaryNode(summaryNode);
-      console.log(
-        `[ORCH] Iteration ${this.#iterationCounter}: LCM context escalation triggered level ${result.level} compaction: ${summaryNode.id}`,
-      );
-
-      // Route through existing auditCompaction() hook
-      try {
-        await this.auditCompaction(
-          summaryNode,
-          allEntries,
-          result.level as EscalationLevel,
-          signal,
+      if (accepted) {
+        this.#rejectedCompaction = null;
+        this.lcmDag.addSummaryNode(summaryNode);
+        console.log(
+          `[ORCH] Iteration ${this.#iterationCounter}: LCM context escalation triggered level ${result.level} compaction: ${summaryNode.id}`,
         );
-      } catch (err) {
-        if (err instanceof AxiomLossError) {
-          console.warn(`[ORCH] AxiomLossError in compaction: ${err.message}`);
-          throw err;
-        }
-        throw err;
       }
     }
 
@@ -969,11 +980,17 @@ export class Orchestrator {
   #currentRegime = "nascent";
 
   /**
-   * Entries already folded into a summary node. The LCM store is append-only,
-   * so without this the compaction trigger can never un-fire and every cycle
-   * re-compacts the whole history.
+   * The last compaction discarded for axiom loss. Its material stays
+   * unconsolidated, so without this every later cycle would pay to retry it.
    */
-  readonly #consolidatedEntryIds = new Set<string>();
+  #rejectedCompaction: { store: ImmutableStore; tokens: number } | null = null;
+
+  /** Tokens already tried and rejected in the active subgraph. */
+  #rejectedTokens(): number {
+    return this.#rejectedCompaction?.store === this.lcmClient.store
+      ? this.#rejectedCompaction.tokens
+      : 0;
+  }
 
   /** Force consolidation at this total size regardless of regime. */
   #lcmCompactionCeilingTokens = 32000;
@@ -1092,9 +1109,7 @@ export class Orchestrator {
    *   - 'lumpability:weak-compression' (only when classification = 'weak')
    *   - 'lumpability:axiom-loss' (when VK axioms are lost — AxiomLossError thrown)
    *
-   * When AxiomLossError is caught, the method re-throws to halt compaction.
-   * The caller (EscalationProtocol or orchestrator) MUST catch this and
-   * trigger recovery — e.g., re-summarize with lost axioms injected.
+   * AxiomLossError propagates. The caller must not commit that summary.
    *
    * @param summaryNode    - The SummaryNode produced by compaction.
    * @param sourceEntries  - The original LCMEntries that were compacted.

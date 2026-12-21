@@ -352,9 +352,16 @@ class AgemBridge {
 
   /** Get lumpability data for dashboard. */
   #getLumpabilityData() {
-    // LumpabilityAuditor is on ComposeRootModule, not base Orchestrator.
-    // Return placeholder until full CRM integration is wired.
-    return undefined;
+    const auditor = this.#orchestrator.lumpabilityAuditor;
+    const last = auditor.getHistory().at(-1);
+    if (!last) return undefined;
+    const average = auditor.getAverageEntropyPreservation();
+    return {
+      weak_compression_rate: auditor.getWeakCompressionRate(),
+      // NaN is not representable in JSON; null means "nothing measurable yet".
+      avg_entropy_preservation: Number.isNaN(average) ? null : average,
+      last_classification: last.classification,
+    };
   }
 
   /** Get Price equation evolution data for dashboard. */

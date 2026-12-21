@@ -15,7 +15,7 @@ import type {
   RunIntent,
 } from "../../../shared/types.js";
 import { createProvider } from "../services/llm.js";
-import { sessionStore } from "../services/session-store.js";
+import { isValidSessionId, sessionStore } from "../services/session-store.js";
 import { agemBridge } from "../services/agem-bridge.js";
 import { knowledgeBase } from "../services/knowledge-base.js";
 import { skillRegistry } from "../services/skills.js";
@@ -284,6 +284,10 @@ chatRouter.post("/completions", async (req, res) => {
 
   if (!message?.trim()) {
     res.status(400).json({ error: "Message is required" });
+    return;
+  }
+  if (sessionId && !isValidSessionId(sessionId)) {
+    res.status(400).json({ error: "Invalid session_id" });
     return;
   }
 

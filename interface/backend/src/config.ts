@@ -38,7 +38,8 @@ dotenvConfig({ path: resolve(PROJECT_ROOT, ".env"), override: true });
 const ConfigSchema = z.object({
   // Server
   PORT: z.coerce.number().default(8000),
-  HOST: z.string().default("0.0.0.0"),
+  /** Loopback by default: the API has no authentication and can edit .env. */
+  HOST: z.string().default("127.0.0.1"),
 
   // Active Provider
   LLM_PROVIDER: z
@@ -382,8 +383,21 @@ class ConfigService {
   }
 
   /** Update configuration at runtime and persist to .env. */
-  update(updates: Partial<Config>): boolean {
+  update(requested: Partial<Config>): boolean {
     try {
+      // The body comes straight from HTTP and is written into .env, so keep
+      // only real settings and refuse values that would add extra lines.
+      const updates = Object.fromEntries(
+        Object.entries(requested).filter(([key]) =>
+          Object.hasOwn(ConfigSchema.shape, key),
+        ),
+      ) as Partial<Config>;
+      for (const [key, value] of Object.entries(updates)) {
+        if (/[\r\n]/.test(String(value))) {
+          throw new Error(`${key} must be a single line`);
+        }
+      }
+
       // Merge and re-validate
       const merged = { ...this.#config, ...updates };
       this.#config = ConfigSchema.parse(merged);

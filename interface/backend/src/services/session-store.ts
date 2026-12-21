@@ -35,6 +35,15 @@ interface SessionFile {
   messages: ChatMessage[];
 }
 
+/**
+ * Session ids become file names and arrive from URLs and request bodies.
+ * Express decodes `%2F`, so an unchecked id could read or delete JSON files
+ * anywhere the server can reach.
+ */
+export function isValidSessionId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
+
 /* ─── Session Store ─── */
 
 class SessionStore {
@@ -54,11 +63,13 @@ class SessionStore {
 
   /** Get file path for a session. */
   #filePath(sessionId: string): string {
+    if (!isValidSessionId(sessionId)) throw new Error("Invalid session id.");
     return join(this.#sessionsDir, `${sessionId}.json`);
   }
 
   /** Read a session file from disk. */
   #readSession(sessionId: string): SessionFile | null {
+    if (!isValidSessionId(sessionId)) return null;
     const path = this.#filePath(sessionId);
     if (!existsSync(path)) return null;
 
@@ -79,10 +90,10 @@ class SessionStore {
   }
 
   /** Create a new session. */
-  create(request?: CreateSessionRequest): ChatSession {
+  create(request?: CreateSessionRequest, id: string = uuidv4()): ChatSession {
     const now = new Date().toISOString();
     const session: SessionFile = {
-      id: uuidv4(),
+      id,
       title: request?.title ?? `Session ${new Date().toLocaleDateString()}`,
       created_at: now,
       updated_at: now,
@@ -137,14 +148,11 @@ class SessionStore {
     let session = this.#readSession(sessionId);
 
     if (!session) {
-      // Auto-create if session doesn't exist
-      const created = this.create({
-        title: `Session ${sessionId.slice(0, 8)}`,
-      });
-      session = this.#readSession(created.id);
+      // Auto-create under the caller's id. Creating under a fresh one and then
+      // renaming left an empty orphan session behind for every CLI run.
+      this.create({ title: `Session ${sessionId.slice(0, 8)}` }, sessionId);
+      session = this.#readSession(sessionId);
       if (!session) return;
-      // Re-assign the provided sessionId
-      session.id = sessionId;
     }
 
     session.messages.push(message);
@@ -175,6 +183,7 @@ class SessionStore {
 
   /** Delete a session. */
   delete(sessionId: string): boolean {
+    if (!isValidSessionId(sessionId)) return false;
     const path = this.#filePath(sessionId);
     if (!existsSync(path)) return false;
 

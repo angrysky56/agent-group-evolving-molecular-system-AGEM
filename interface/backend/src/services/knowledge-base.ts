@@ -14,7 +14,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import type { Artifact, KnowledgeFile } from "../../../shared/types.js";
 import { settings } from "../config.js";
 
@@ -113,12 +113,17 @@ class KnowledgeBaseService {
     }
   }
 
+  /** True for paths inside the base; a sibling such as `<base>-old` is not. */
+  #contains(fullPath: string): boolean {
+    return fullPath.startsWith(resolve(this.#basePath) + sep);
+  }
+
   /** Read a specific file from the knowledge base. */
   read(filePath: string): string | null {
     const fullPath = resolve(this.#basePath, filePath);
 
     // Security: ensure path stays within knowledge base
-    if (!fullPath.startsWith(this.#basePath)) {
+    if (!this.#contains(fullPath)) {
       console.error("[KnowledgeBase] Path traversal blocked:", filePath);
       return null;
     }
@@ -155,7 +160,7 @@ class KnowledgeBaseService {
     const fullPath = resolve(this.#basePath, filePath);
 
     // Security: ensure path stays within knowledge base
-    if (!fullPath.startsWith(this.#basePath)) {
+    if (!this.#contains(fullPath)) {
       console.error("[KnowledgeBase] Path traversal blocked:", filePath);
       return false;
     }

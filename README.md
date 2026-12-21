@@ -12,7 +12,7 @@
 | **Launch System**  | `./start.sh`                               | Full-stack UI + Backend            |
 | **Run Analysis**   | Open `localhost:5173`                      | Interactive Chat Dashboard         |
 | **Add Knowledge**  | Drop `.md` in `skills/`                    | Agent Skill Loading                |
-| **Run Tests**      | `npm test`                                 | Core Engine Validation             |
+| **Run Tests**      | `npm test`                                 | Engine and Backend Validation      |
 | **Inspect a run**  | Read `knowledge_base/runs/<id>.md`         | Full tool I/O + graph-ingest trace |
 | **Inspect memory** | Read `knowledge_base/findings/index.json`  | Hot findings + conflict candidates |
 | **Benchmark**      | `npx tsx benchmarks/phase-timing.bench.ts` | Per-phase cycle cost vs graph size |
@@ -397,7 +397,7 @@ All events flow through the central `EventBus`; modules communicate via typed ev
 | Command              | Description                         |
 | -------------------- | ----------------------------------- |
 | `npm run build`      | Compile the TypeScript core engine. |
-| `npm test`           | Run the full Vitest suite.          |
+| `npm test`           | Run the engine and backend suites.  |
 | `npm run test:watch` | Vitest in watch mode.               |
 | `npm run typecheck`  | TypeScript compiler, no emit.       |
 
