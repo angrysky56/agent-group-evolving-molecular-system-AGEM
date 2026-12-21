@@ -145,6 +145,8 @@ export interface StoredFinding extends FindingInput {
   id: string;
   createdAt: string;
   embedding: number[];
+  /** Model that produced `embedding`. Absent on records older than this field. */
+  embeddingModel?: string;
   recallCount: number;
   citationCount: number;
   lastRecalledAt?: string;
@@ -226,7 +228,16 @@ export interface FindingStoreOptions {
   maxActive?: number;
   now?: () => Date;
   graph?: FindingGraph;
+  /**
+   * Identity of the embedder's current model. Vectors from different models are
+   * not comparable even when their dimensions happen to match, so this is what
+   * tells recall that a stored vector must be rebuilt.
+   */
+  embeddingModel?: () => string;
 }
+
+/** Most vectors one recall may rebuild after an embedding-model change. */
+const MAX_REEMBED_PER_RECALL = 32;
 
 export interface RecallOptions {
   memoryNamespace: string;
@@ -253,6 +264,7 @@ export class FindingStore {
   readonly #maxActive: number;
   readonly #now: () => Date;
   readonly #graph?: FindingGraph;
+  readonly #embeddingModel?: () => string;
   #queue: Promise<unknown> = Promise.resolve();
 
   constructor(embedder: IEmbedder, options: FindingStoreOptions = {}) {
@@ -276,6 +288,7 @@ export class FindingStore {
     this.#maxActive = options.maxActive ?? settings.all.FINDING_MAX_ACTIVE;
     this.#now = options.now ?? (() => new Date());
     this.#graph = options.graph;
+    this.#embeddingModel = options.embeddingModel;
   }
 
   async store(input: FindingInput, signal?: AbortSignal): Promise<StoreFindingResult> {
@@ -350,16 +363,14 @@ export class FindingStore {
       // Index on topic, not on the prover's phrasing. Falls back to the
       // verdict so a caller that supplies no topic still gets stored and
       // recalled exactly as before.
-      const vector = await this.#embedder.embed(
-        input.topicKey?.trim() || input.verdict,
-        signal,
-      );
+      const vector = await this.#embedder.embed(retrievalKey(input), signal);
       const now = this.#now().toISOString();
       const finding: StoredFinding = {
         ...normalizedInput,
         id: randomUUID(),
         createdAt: now,
         embedding: Array.from(vector),
+        embeddingModel: this.#embeddingModel?.(),
         recallCount: 0,
         citationCount: 0,
         status: "active",
@@ -421,16 +432,20 @@ export class FindingStore {
     const memoryNamespace = options.memoryNamespace.trim();
     if (!memoryNamespace) return [];
     const cueVector = await this.#embedder.embed(boundCue(cue), options.signal);
+    const currentModel = this.#embeddingModel?.();
+    await this.#refreshEmbeddings(options, cueVector.length, currentModel);
 
     return this.#serial(async () => {
       const index = await this.#readIndex();
-      await this.#sink(index);
+      const sunk = await this.#sink(index);
       const now = this.#now();
       const ranked = index.findings
         .filter(
           (finding) =>
             finding.status === "active" &&
             isRecallEligible(finding) &&
+            // A known-foreign vector yields a meaningless cosine, not a low one.
+            !isForeignVector(finding, currentModel) &&
             (options.includeOtherNamespaces === true ||
               finding.memoryNamespace === memoryNamespace),
         )
@@ -473,7 +488,8 @@ export class FindingStore {
         match.finding.recallCount++;
         match.finding.lastRecalledAt = recalledAt;
       }
-      await this.#writeIndex(index);
+      // A miss changes nothing, so it must not rewrite every stored vector.
+      if (sunk || ranked.length > 0) await this.#writeIndex(index);
 
       return ranked.map((match) => ({
         finding: publicFinding(match.finding),
@@ -481,6 +497,68 @@ export class FindingStore {
         rankScore: match.rankScore,
         conflicts: this.#conflictsFor(index, match.finding.id),
       }));
+    });
+  }
+
+  /**
+   * Rebuild vectors the current embedder did not produce, before they are
+   * compared with its cue.
+   *
+   * After a model change old findings used to drop out of recall silently:
+   * `cosine` returns -1 on a dimension mismatch, and noise when the dimensions
+   * agree. Embedding happens outside the serial queue so a slow provider cannot
+   * block writes, and a failure leaves the records for the next recall.
+   */
+  async #refreshEmbeddings(
+    options: RecallOptions,
+    dimension: number,
+    currentModel: string | undefined,
+  ): Promise<void> {
+    const memoryNamespace = options.memoryNamespace.trim();
+    const isStale = (finding: StoredFinding) =>
+      finding.embedding.length !== dimension ||
+      (currentModel !== undefined && finding.embeddingModel !== currentModel);
+    const stale = await this.#serial(async () =>
+      (await this.#readIndex()).findings
+        .filter(
+          (finding) =>
+            finding.status === "active" &&
+            isRecallEligible(finding) &&
+            (options.includeOtherNamespaces === true ||
+              finding.memoryNamespace === memoryNamespace) &&
+            isStale(finding),
+        )
+        .slice(0, MAX_REEMBED_PER_RECALL),
+    );
+    if (stale.length === 0) return;
+
+    const rebuilt = new Map<string, number[]>();
+    try {
+      for (const finding of stale) {
+        const vector = await this.#embedder.embed(
+          retrievalKey(finding),
+          options.signal,
+        );
+        rebuilt.set(finding.id, Array.from(vector));
+      }
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      console.warn(
+        `[FindingStore] Rebuilt ${rebuilt.size} of ${stale.length} outdated finding vectors:`,
+        error,
+      );
+    }
+    if (rebuilt.size === 0) return;
+
+    await this.#serial(async () => {
+      const index = await this.#readIndex();
+      for (const finding of index.findings) {
+        const vector = rebuilt.get(finding.id);
+        if (!vector) continue;
+        finding.embedding = vector;
+        finding.embeddingModel = currentModel;
+      }
+      await this.#writeIndex(index);
     });
   }
 
@@ -719,7 +797,9 @@ export class FindingStore {
     return added;
   }
 
-  async #sink(index: FindingIndex): Promise<void> {
+  /** Returns whether anything moved, so callers can skip a no-op write. */
+  async #sink(index: FindingIndex): Promise<boolean> {
+    let changed = false;
     const protectedIds = new Set(
       index.conflicts
         .filter((candidate) => candidate.status === "open")
@@ -734,6 +814,7 @@ export class FindingStore {
     for (const finding of index.findings) {
       if (finding.status === "conflict-held" && !protectedIds.has(finding.id)) {
         finding.status = "active";
+        changed = true;
       }
     }
     const staleUnused = index.findings.filter(
@@ -746,12 +827,13 @@ export class FindingStore {
           this.#unusedRetentionMs,
     );
     await this.#archiveFindings(index, staleUnused, "unused-retention");
+    changed ||= staleUnused.length > 0;
 
     const hotCount = index.findings.filter(
       (finding) => finding.status === "active",
     ).length;
     const overflow = Math.max(0, hotCount - this.#maxActive);
-    if (overflow === 0) return;
+    if (overflow === 0) return changed;
     const sinkOrder = index.findings
       .filter(
         (finding) =>
@@ -785,6 +867,7 @@ export class FindingStore {
           finding.status = "conflict-held";
         });
     }
+    return true;
   }
 
   async #archiveFindings(
@@ -897,23 +980,22 @@ function publicFinding(
  * Longest cue worth embedding.
  *
  * The embedding model has a fixed context and the provider does not truncate —
- * it returns HTTP 500. `ProviderEmbedder` then falls back to a hash-based mock
- * vector, which is semantically unrelated to everything, so recall silently
- * returns nothing and the run proceeds as if there were no memory at all. No
- * error surfaces anywhere.
+ * it returns HTTP 500. `ProviderEmbedder` throws, and the chat route logs
+ * `finding_recall_error` and continues, so an oversized cue means a run with no
+ * long-term memory.
  *
  * Measured with embeddinggemma: a 10,256-char corpus embedded fine and scored
  * 0.641 against its own stored finding; the same corpus behind a 1,981-char
  * instruction prefix — 12,237 chars total — returned 500, and that run recalled
  * nothing despite being about the exact topic it had already analysed.
  *
- * The head of a cue carries the topic, so truncating is safe where silently
- * hashing is not.
+ * The head of a cue carries the topic, so truncating is safe where losing
+ * recall altogether is not.
  *
  * Sized for the configured embedding model with margin, NOT to its limit:
  * nvidia/nemotron-3-embed-1b accepted 31,987 chars (~5.5k tokens) in testing
  * against a 33k-token context, but one 32k call had already failed once as a
- * free-tier flake. Since any failure degrades silently, the bound is set where
+ * free-tier flake. Since any failure costs the run its memory, the bound is set where
  * throughput is reliable rather than where the model stops. Re-measure with
  * scripts/probe-embedding-model.py before raising it or changing model.
  */
@@ -921,6 +1003,25 @@ const MAX_CUE_CHARS = 24_000;
 
 function boundCue(cue: string): string {
   return cue.length > MAX_CUE_CHARS ? cue.slice(0, MAX_CUE_CHARS) : cue;
+}
+
+/** The text a finding is indexed by: its topic, or the verdict if it has none. */
+function retrievalKey(
+  finding: Pick<FindingInput, "topicKey" | "verdict">,
+): string {
+  return finding.topicKey?.trim() || finding.verdict;
+}
+
+/** True only when the vector is known to come from a different model. */
+function isForeignVector(
+  finding: StoredFinding,
+  currentModel: string | undefined,
+): boolean {
+  return (
+    currentModel !== undefined &&
+    finding.embeddingModel !== undefined &&
+    finding.embeddingModel !== currentModel
+  );
 }
 
 function findingFingerprint(input: FindingInput): string {

@@ -8,7 +8,10 @@ import {
   ProviderNarrativeCompletion,
 } from "./finding-narrative.js";
 
-export const findingStore = new FindingStore(new ProviderEmbedder(), {
+const embedder = new ProviderEmbedder();
+
+export const findingStore = new FindingStore(embedder, {
+  embeddingModel: () => embedder.modelId,
   graph: new TypeDBFindingGraph(),
 });
 

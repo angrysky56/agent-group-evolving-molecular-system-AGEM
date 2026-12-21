@@ -36,6 +36,7 @@ interface Storedish {
   coverage?: string;
   topicKey?: string;
   embedding: number[];
+  embeddingModel?: string;
 }
 
 /** "origin-of-genetic-code" → "origin of genetic code". */
@@ -95,7 +96,9 @@ async function main(): Promise<void> {
 
   for (const finding of findings) {
     if (finding.topicKey && !force) continue; // already re-keyed
-    const topicKey = rebuildTopicKey(finding);
+    // Reconstruction is lossy (the corpus text is gone), so an existing key is
+    // re-embedded as it stands and never replaced by a poorer one.
+    const topicKey = finding.topicKey ?? rebuildTopicKey(finding);
     console.log(`\n${finding.id.slice(0, 8)}  ${finding.corpusId}`);
     console.log(`  was keyed on: ${finding.verdict.slice(0, 88)}...`);
     console.log(`  now keyed on: ${topicKey.replace(/\n/g, " | ").slice(0, 88)}...`);
@@ -103,6 +106,7 @@ async function main(): Promise<void> {
       finding.topicKey = topicKey;
       const vector = await embedder.embed(topicKey);
       finding.embedding = Array.from(vector);
+      finding.embeddingModel = embedder.modelId;
       console.log(`  embedded: ${vector.length} dimensions`);
     }
     changed++;

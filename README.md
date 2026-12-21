@@ -126,13 +126,13 @@ cd interface/backend && npx tsx scripts/verify-claim-store.ts
 
 Long-term memory is part of the run lifecycle, not a model-elected tool call:
 
-1. Before the first model turn, AGEM embeds the incoming material once, compares it with stored **verbatim verdict** embeddings, applies `FINDING_RECALL_SIMILARITY_FLOOR`, and then caps the survivors with `FINDING_RECALL_TOP_K`. Unrelated runs therefore recall nothing. Compressed payloads are never retrieval cues.
+1. Before the first model turn, AGEM embeds the incoming material once, compares it with stored finding embeddings (keyed on each finding's topic, or its verdict if it has none), applies `FINDING_RECALL_SIMILARITY_FLOOR`, and then caps the survivors with `FINDING_RECALL_TOP_K`. Unrelated runs therefore recall nothing. Compressed payloads are never retrieval cues.
 2. After a successful logical verification tool call, the engine copies the verdict, coverage, truncation/cap caveats, run-log id, model, method, and supporting claims from the structured tool result. Exploratory prose is not stored.
 3. On the typed-claim path only, AGEM may condense the original corpus into an optional `condensed-narrative`: a bounded CoD-style loop targets a BabelTele surface, while every accepted supporting claim's schema-native role signature must survive byte-for-byte. The ratio is a hard ceiling—if the schema envelope cannot leave room for a real narrative, AGEM makes zero compression calls. Exhausted or failed checks store the ordinary finding with an explicit densification status and no condensed payload.
 4. Opposite conclusive findings become a conflict candidate only when their schema-validated typed claims have an exact structural overlap. Embedding resemblance never creates a conflict, and neither finding is silently retired.
 5. A conflict is retired only through `resolve_finding_conflict`, with an explicit winner and reason. Superseded and unused findings are archived, never deleted.
 
-The cosine-scanned hot index is `knowledge_base/findings/index.json`; sunk records are append-only in `archive.jsonl`. TypeDB mirrors findings, n-ary `evidences`, and resolved `supersedes` relations when available, but semantic recall continues without TypeDB. Recalled findings count as cited only when the final response uses the exact `[finding:<id>]` marker.
+The cosine-scanned hot index is `knowledge_base/findings/index.json`; sunk records are append-only in `archive.jsonl`. TypeDB mirrors findings, n-ary `evidences`, and resolved `supersedes` relations when available, but semantic recall continues without TypeDB. Each finding records the model that embedded it, and recall rebuilds up to 32 outdated vectors per run after a model change. Findings stored before corpus-scoped namespaces can be moved with `npx tsx scripts/migrate-finding-namespaces.ts` (from `interface/backend`; reports only, unless given `--apply`). Recalled findings count as cited only when the final response uses the exact `[finding:<id>]` marker.
 
 ## Run logging & observability
 
@@ -383,7 +383,7 @@ User Prompt → Orchestrator.runReasoning()
     │
     ├─→ evaluate_logical_consistency: blocks → mcp-logic satisfiability checks
     │   → consistency complex → logic-based H⁰/H¹ + checkLog
-    ├─→ Finding memory: verbatim-verdict cue → floor + top-k recall
+    ├─→ Finding memory: topic-keyed cue → floor + top-k recall
     │   → schema-gated dense payload → exact-claim conflict candidate
     │
     ├─→ Dashboard SSE: /api/v1/system/events → vitals + sparklines + event log

@@ -86,6 +86,12 @@ export class ProviderEmbedder implements IEmbedder {
     };
   }
 
+  /** Provider and model that currently produce vectors, e.g. "ollama:nomic-embed-text". */
+  get modelId(): string {
+    const { provider, model } = this.getTelemetry();
+    return `${provider}:${model}`;
+  }
+
   async embed(text: string, signal?: AbortSignal): Promise<Float64Array> {
     signal?.throwIfAborted();
     this.#singleRequests++;

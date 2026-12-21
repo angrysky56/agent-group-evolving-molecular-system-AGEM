@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { IEmbedder } from "#agem/lcm/interfaces.js";
@@ -220,6 +220,58 @@ describe("FindingStore", () => {
     });
 
     expect(embedder.calls).toEqual(["verbatim verdict"]);
+  });
+
+  it("rebuilds vectors from another embedding model, even at equal dimensions", async () => {
+    let model = "old";
+    const options = { directory, similarityFloor: 0.4, embeddingModel: () => model };
+    await new FindingStore(new FakeEmbedder({ topic: [0, 1] }), options).store({
+      ...input("verdict", "contradiction", ["a"]),
+      topicKey: "topic",
+    });
+
+    model = "new";
+    const embedder = new FakeEmbedder({ topic: [1, 0], cue: [1, 0] });
+    const store = new FindingStore(embedder, options);
+    const recall = () => store.recall("cue", { memoryNamespace: "default-test" });
+    expect(await recall()).toHaveLength(1);
+    expect(await recall()).toHaveLength(1);
+    // Rebuilt once from the topic key, then reused.
+    expect(embedder.calls).toEqual(["cue", "topic", "cue"]);
+  });
+
+  it("does not compare a foreign vector when rebuilding fails, and keeps it for later", async () => {
+    let model = "old";
+    const options = { directory, similarityFloor: 0.4, embeddingModel: () => model };
+    await new FindingStore(new FakeEmbedder({ verdict: [1, 0] }), options).store(
+      input("verdict", "contradiction", ["a"]),
+    );
+
+    model = "new";
+    const failing: IEmbedder = {
+      embed: async (text) => {
+        if (text !== "cue") throw new Error("provider down");
+        return new Float64Array([1, 0]);
+      },
+    };
+    const cue = ["cue", { memoryNamespace: "default-test" }] as const;
+    expect(await new FindingStore(failing, options).recall(...cue)).toEqual([]);
+    const recovered = new FakeEmbedder({ verdict: [1, 0], cue: [1, 0] });
+    expect(
+      await new FindingStore(recovered, options).recall(...cue),
+    ).toHaveLength(1);
+  });
+
+  it("does not rewrite the index when recall misses", async () => {
+    const store = new FindingStore(
+      new FakeEmbedder({ finding: [1, 0], miss: [0, 1] }),
+      { directory, similarityFloor: 0.4 },
+    );
+    await store.store(input("finding", "contradiction", ["a"]));
+    const before = await stat(join(directory, "index.json"));
+    await store.recall("miss", { memoryNamespace: "default-test" });
+    // Every write replaces the file, so an unchanged inode means no write.
+    expect((await stat(join(directory, "index.json"))).ino).toBe(before.ino);
   });
 
   it("recalls nothing for unrelated material instead of forcing a top-k match", async () => {
