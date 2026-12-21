@@ -21,6 +21,14 @@ import type { EntropyProfile } from "./interfaces.js";
 /** Most sentences embedded per side of one audit. */
 const MAX_AUDIT_UNITS = 128;
 
+/** Split texts into sentences, dropping pieces with no letters or digits. */
+export function splitSentences(texts: readonly string[]): string[] {
+  return texts
+    .flatMap((text) => text.split(/(?<=[.!?])\s+|\n+/))
+    .map((unit) => unit.trim())
+    .filter((unit) => /[\p{L}\p{N}]/u.test(unit));
+}
+
 /**
  * segmentForAudit — split texts into the sentence units an audit compares.
  *
@@ -30,10 +38,7 @@ const MAX_AUDIT_UNITS = 128;
  * to mean anything. Long inputs are sampled evenly to bound embedding cost.
  */
 export function segmentForAudit(texts: readonly string[]): string[] {
-  const units = texts
-    .flatMap((text) => text.split(/(?<=[.!?])\s+|\n+/))
-    .map((unit) => unit.trim())
-    .filter((unit) => /[\p{L}\p{N}]/u.test(unit));
+  const units = splitSentences(texts);
   if (units.length <= MAX_AUDIT_UNITS) return units;
   const step = units.length / MAX_AUDIT_UNITS;
   return Array.from(

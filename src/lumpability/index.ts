@@ -27,6 +27,10 @@ export {
   computeCentroidSimilarity,
 } from "./entropyProfile.js";
 
+// Summary verification against the source
+export { verifySummary } from "./SummaryVerifier.js";
+export type { VerificationResult } from "./SummaryVerifier.js";
+
 // Core auditor
 export { LumpabilityAuditor } from "./LumpabilityAuditor.js";
 

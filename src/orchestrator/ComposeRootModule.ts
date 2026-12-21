@@ -70,6 +70,7 @@ import {
   LumpabilityAuditor,
   EmbeddingVKChecker,
   AxiomLossError,
+  verifySummary,
 } from "../lumpability/index.js";
 
 // ---------------------------------------------------------------------------
@@ -284,6 +285,8 @@ export class Orchestrator {
         ceilingTokens: number;
         minNewTokens: number;
         targetRatio: number;
+        /** Ask the compressor model whether a summary contradicts its source. */
+        claimCheck: boolean;
       }>;
     },
   ) {
@@ -300,6 +303,7 @@ export class Orchestrator {
     if (options?.lcmCompaction?.targetRatio !== undefined) {
       this.#lcmCompactionTargetRatio = options.lcmCompaction.targetRatio;
     }
+    this.#lcmClaimCheck = options?.lcmCompaction?.claimCheck ?? true;
 
     this.#initLcm(embedder, compressor, options?.embeddingModel);
     this.#initSheaf();
@@ -770,41 +774,69 @@ export class Orchestrator {
     }
     if (result.level > 0) {
       const originalEntryIds = unconsolidated.map((e) => e.id);
+      // Level 3 only cuts the source, so it cannot say anything the source does
+      // not, and there is no summarizer to repair it with.
+      const verification =
+        result.level < 3
+          ? await verifySummary(
+              result.output,
+              unconsolidated.map((e) => e.content),
+              this.#embedder,
+              this.#compressor ?? undefined,
+              { claimCheck: this.#lcmClaimCheck, ...(signal ? { signal } : {}) },
+            )
+          : null;
+      const content = verification?.content ?? result.output;
       const summaryNode: SummaryNode = {
         id: `summary-${uuidv7()}`,
-        content: result.output,
+        content,
         originalEntryIds,
         createdAt: Date.now(),
         version: 1,
         metrics: {
           level: result.level,
           inputTokens: result.inputTokens,
-          outputTokens: result.outputTokens,
+          outputTokens:
+            content === result.output
+              ? result.outputTokens
+              : new GptTokenCounter().countTokens(content),
           compressorUsed: result.compressorUsed,
+          ...(verification
+            ? {
+                grounding: verification.grounding,
+                coverage: verification.coverage,
+                revised: verification.revised,
+                removedClaims: verification.removed,
+                claimCheck: verification.claimCheck,
+              }
+            : {}),
         },
         metricHistory: [],
         intermediateCompressions: [],
       };
 
-      // Audit before committing, against exactly what was summarized. A summary
-      // that lost an axiom is dropped and the cycle goes on: the sources are
-      // still in the store, so failing the whole run would gain nothing.
-      let accepted = true;
-      try {
-        await this.auditCompaction(
-          summaryNode,
-          unconsolidated,
-          result.level as EscalationLevel,
-          signal,
-        );
-      } catch (err) {
-        if (!(err instanceof AxiomLossError)) throw err;
-        accepted = false;
-        this.#rejectedCompaction = {
-          store,
-          tokens: newTokens,
-        };
-        console.warn(`[ORCH] Discarded compaction: ${err.message}`);
+      // Check before committing, against exactly what was summarized. A summary
+      // that misstates its source or lost an axiom is dropped and the cycle goes
+      // on: the sources are still in the store, so failing the whole run would
+      // gain nothing.
+      let rejection = verification?.reason;
+      if (rejection === undefined) {
+        try {
+          await this.auditCompaction(
+            summaryNode,
+            unconsolidated,
+            result.level as EscalationLevel,
+            signal,
+          );
+        } catch (err) {
+          if (!(err instanceof AxiomLossError)) throw err;
+          rejection = err.message;
+        }
+      }
+      const accepted = rejection === undefined;
+      if (!accepted) {
+        this.#rejectedCompaction = { store, tokens: newTokens };
+        console.warn(`[ORCH] Discarded compaction: ${rejection}`);
       }
 
       // Generate reflections at compaction (Move C1)
@@ -815,9 +847,7 @@ export class Orchestrator {
         typeof this.#compressor.generateReflections === "function"
       ) {
         try {
-          reflections = await this.#compressor.generateReflections(
-            result.output,
-          );
+          reflections = await this.#compressor.generateReflections(content);
         } catch (err) {
           console.error("[ORCH] Reflection generation failed:", err);
         }
@@ -980,7 +1010,7 @@ export class Orchestrator {
   #currentRegime = "nascent";
 
   /**
-   * The last compaction discarded for axiom loss. Its material stays
+   * The last compaction discarded by verification or for axiom loss. Its material stays
    * unconsolidated, so without this every later cycle would pay to retry it.
    */
   #rejectedCompaction: { store: ImmutableStore; tokens: number } | null = null;
@@ -998,6 +1028,8 @@ export class Orchestrator {
   #lcmCompactionMinNewTokens = 4000;
   /** Compress settled material to this fraction of its size. */
   #lcmCompactionTargetRatio = 0.4;
+  /** Costs extra model calls per compaction; see verifySummary. */
+  #lcmClaimCheck = true;
 
   /** Deployment overrides for LCM escalation thresholds. */
   readonly #lcmThresholdOverrides?: Partial<{

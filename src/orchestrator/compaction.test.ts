@@ -17,6 +17,7 @@
 import { describe, it, expect } from "vitest";
 import { Orchestrator } from "./ComposeRootModule.js";
 import { MockEmbedder, MockCompressor } from "../lcm/interfaces.js";
+import type { ClaimToCheck } from "../lcm/interfaces.js";
 
 /** Counts how many times the compressor was asked to do real work. */
 class CountingCompressor extends MockCompressor {
@@ -212,5 +213,120 @@ describe("compaction state and audits", () => {
     } finally {
       await orch.shutdown();
     }
+  });
+});
+
+describe("summaries are verified before they are committed", () => {
+  /** Shared words mean similar vectors, so matching behaves as in real use. */
+  class WordEmbedder extends MockEmbedder {
+    override async embed(text: string): Promise<Float64Array> {
+      const vector = new Float64Array(384);
+      for (const word of text.toLowerCase().match(/[a-z]+/g) ?? []) {
+        let hash = 7;
+        for (const c of word) hash = (hash * 31 + c.charCodeAt(0)) % 384;
+        vector[hash]! += 1;
+      }
+      return vector;
+    }
+  }
+  const source =
+    "Glaciers in the northern valley retreated twelve metres last decade. " +
+    "Copper prices rose because the largest mine closed in March. " +
+    "The committee rejected the proposal after a short debate.";
+  const faithful =
+    "Glaciers in the northern valley retreated twelve metres. Copper prices rose after the largest mine closed.";
+
+  async function compact(
+    compressor: Partial<{
+      compress: () => Promise<string>;
+      findContradictions: (c: readonly ClaimToCheck[]) => Promise<number[] | null>;
+      revise: () => Promise<string | null>;
+    }>,
+    claimCheck?: boolean,
+  ) {
+    const orch = new Orchestrator(
+      new WordEmbedder(),
+      Object.assign(new MockCompressor(), { compress: async () => faithful }, compressor),
+      {
+        lcmCompaction: {
+          ceilingTokens: 1,
+          minNewTokens: 1,
+          ...(claimCheck === undefined ? {} : { claimCheck }),
+        },
+        lcmThresholds: { level2MinRatio: 0.95 },
+      },
+    );
+    try {
+      await orch.runReasoning(source);
+      return orch.lcmDag.snapshot();
+    } finally {
+      await orch.shutdown();
+    }
+  }
+
+  it("commits a faithful summary and checks its claims by default", async () => {
+    let checked: readonly ClaimToCheck[] = [];
+    const [node] = await compact({
+      findContradictions: async (claims) => ((checked = claims), []),
+    });
+    expect(node!.content).toBe(faithful);
+    expect(node!.metrics["claimCheck"]).toBe("done");
+    expect(checked[1]!.evidence.join(" ")).toContain("largest mine closed in March");
+  });
+
+  it("discards a summary of something else", async () => {
+    const nodes = await compact({
+      compress: async () => "Bake sourdough bread overnight. Knead flour with warm water.",
+    });
+    expect(nodes).toEqual([]);
+  });
+
+  it("commits a revision that fixes a contradicted claim", async () => {
+    const wrong = faithful.replace("rose", "fell");
+    const [node] = await compact({
+      compress: async () => wrong,
+      findContradictions: async (claims) =>
+        claims.flatMap(({ claim }, i) => (claim.includes("fell") ? [i] : [])),
+      revise: async () => faithful,
+    });
+    expect(node!.content).toBe(faithful);
+    expect(node!.metrics["revised"]).toBe(true);
+  });
+
+  it("cuts a claim that stays wrong, and discards when too much is wrong", async () => {
+    const long = `${source} Glaciers retreated in the valley. Copper prices fell because the mine closed.`;
+    const flagFell = async (claims: readonly ClaimToCheck[]) =>
+      claims.flatMap(({ claim }, i) => (claim.includes("fell") ? [i] : []));
+    const { verifySummary } = await import("../lumpability/index.js");
+    const verify = (summary: string) =>
+      verifySummary(
+        summary,
+        [source],
+        new WordEmbedder(),
+        Object.assign(new MockCompressor(), { findContradictions: flagFell }),
+        { claimCheck: true },
+      );
+    const cut = await verify(long);
+    expect(cut).toMatchObject({ accepted: true, removed: 1 });
+    expect(cut.content).not.toContain("fell");
+    expect(await verify(faithful.replace("rose", "fell"))).toMatchObject({
+      accepted: false,
+    });
+  });
+
+  it("keeps the summary but says so when the model gives no usable answer", async () => {
+    const [node] = await compact({ findContradictions: async () => null });
+    expect(node!.content).toBe(faithful);
+    expect(node!.metrics["claimCheck"]).toBe("unavailable");
+  });
+
+  it("makes no claim-check calls when turned off", async () => {
+    let calls = 0;
+    const [node] = await compact(
+      { findContradictions: async () => (calls++, []) },
+      false,
+    );
+    expect(calls).toBe(0);
+    expect(node!.metrics["claimCheck"]).toBe("off");
   });
 });

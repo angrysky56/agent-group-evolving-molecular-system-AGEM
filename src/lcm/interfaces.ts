@@ -153,6 +153,30 @@ export interface ICompressor {
     text: string,
   ): Promise<Array<{ question: string; answer: string }>>;
   synthesize?(query: string, context: string): Promise<string>;
+  /**
+   * Indexes of the claims their evidence contradicts, or null when no usable
+   * answer could be obtained. Null must never be reported as "none found".
+   */
+  findContradictions?(
+    claims: readonly ClaimToCheck[],
+  ): Promise<number[] | null>;
+  /**
+   * Fix wrong claims and add missing material that matters. Returns null when
+   * no usable revision could be obtained.
+   */
+  revise?(
+    summary: string,
+    problems: {
+      readonly missing: readonly string[];
+      readonly wrong: readonly ClaimToCheck[];
+    },
+  ): Promise<string | null>;
+}
+
+/** One summary sentence with the source text that best matches it. */
+export interface ClaimToCheck {
+  readonly claim: string;
+  readonly evidence: readonly string[];
 }
 
 /**

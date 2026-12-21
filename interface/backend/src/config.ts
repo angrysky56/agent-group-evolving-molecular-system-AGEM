@@ -294,6 +294,11 @@ const ConfigSchema = z.object({
    * Default: 0.4
    */
   LCM_COMPACTION_TARGET_RATIO: z.coerce.number().min(0.05).max(0.95).default(0.4),
+  /** Ask the active model whether each summary contradicts its source. */
+  LCM_CLAIM_CHECK: z
+    .union([z.boolean(), z.string()])
+    .default("true")
+    .transform((v) => (typeof v === "boolean" ? v : v !== "false" && v !== "0")),
 });
 
 type Config = z.infer<typeof ConfigSchema>;

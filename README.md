@@ -213,7 +213,7 @@ AGEM does not require any MCP server other than `mcp-logic` (for contradiction d
 - **Side-effect-aware tool dispatch** — read-only tools run concurrently, mutating tools serially and in order; unknown tools default to the safe side.
 - **Workflow output contract** — completion validated against what the run actually did, not a turn counter, and dormant on non-analysis runs.
 - **Lifecycle Context Model (LCM)** — append-only immutable store, embedding cache, hierarchical summary DAG, and a three-level escalation protocol with guaranteed convergence.
-- **Lumpability auditing** — `LumpabilityAuditor` detects information loss at LCM compaction boundaries by comparing embedding-entropy profiles of source entries vs summary nodes.
+- **Lumpability auditing** — `LumpabilityAuditor` detects information loss at LCM compaction boundaries by comparing embedding-entropy profiles of source entries vs summary nodes. Before that, `verifySummary` matches summary and source sentence by sentence, asks the model for contradicted claims (`LCM_CLAIM_CHECK`, on by default), repairs the summary once, and discards it if it still misstates the source.
 - **Molecular Chain-of-Thought** — reasoning topology using covalent (strong dependency), hydrogen (self-reflection), and Van der Waals (exploration) bond metaphors.
 - **Run logging** — full per-run trace (graph inputs + tool I/O) to `knowledge_base/runs/`.
 - **Automatic run memory** — floor-bounded semantic recall, exact-claim conflict candidates, explicit supersession, and a capped archival hot index.
@@ -379,6 +379,7 @@ User Prompt → Orchestrator.runReasoning()
     ├─→ LCM: append to ImmutableStore → ProviderEmbedder → embedding cache
     ├─→ Sheaf: cohomology analysis → H⁰ (connectivity / fragmentation)
     ├─→ SOC: VNE + EE + CDP + SER → phase transitions → regime
+    ├─→ Lumpability: verify summary against source → repair or discard
     ├─→ Lumpability: audit compaction → entropy ratio → strong/weak classification
     │
     ├─→ evaluate_logical_consistency: blocks → mcp-logic satisfiability checks

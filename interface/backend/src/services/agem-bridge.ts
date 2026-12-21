@@ -125,6 +125,7 @@ class AgemBridge {
         ceilingTokens: settings.all.LCM_COMPACTION_CEILING_TOKENS,
         minNewTokens: settings.all.LCM_COMPACTION_MIN_NEW_TOKENS,
         targetRatio: settings.all.LCM_COMPACTION_TARGET_RATIO,
+        claimCheck: settings.all.LCM_CLAIM_CHECK,
       },
     });
     this.#grep = this.#buildGrep(embedder);
@@ -1336,6 +1337,7 @@ class AgemBridge {
         ceilingTokens: settings.all.LCM_COMPACTION_CEILING_TOKENS,
         minNewTokens: settings.all.LCM_COMPACTION_MIN_NEW_TOKENS,
         targetRatio: settings.all.LCM_COMPACTION_TARGET_RATIO,
+        claimCheck: settings.all.LCM_CLAIM_CHECK,
       },
     });
     this.#grep = this.#buildGrep(embedder);
