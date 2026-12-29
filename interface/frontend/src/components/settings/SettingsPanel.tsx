@@ -85,7 +85,9 @@ export function SettingsPanel({ onClose }: Props) {
           ? "OPENROUTER_API_KEY"
           : settings.provider === "minimax"
             ? "MINIMAX_API_KEY"
-            : "ANTHROPIC_API_KEY";
+            : settings.provider === "subq"
+              ? "SUBQ_API_KEY"
+              : "ANTHROPIC_API_KEY";
       fetch("/api/v1/system/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -102,6 +104,9 @@ export function SettingsPanel({ onClose }: Props) {
     }
     if (settings.provider === "minimax" && draftKey) {
       settings.fetchModels("minimax", draftKey);
+    }
+    if (settings.provider === "subq" && draftKey) {
+      settings.fetchModels("subq", draftKey);
     }
   };
 
@@ -141,6 +146,7 @@ export function SettingsPanel({ onClose }: Props) {
     if (settings.provider === "ollama") return m.provider === "ollama";
     if (settings.provider === "anthropic") return m.provider === "anthropic";
     if (settings.provider === "minimax") return m.provider === "minimax";
+    if (settings.provider === "subq") return m.provider === "subq";
     // openrouter: everything that isn't a local provider
     return m.provider !== "ollama";
   });
@@ -186,6 +192,7 @@ export function SettingsPanel({ onClose }: Props) {
                   "openrouter",
                   "anthropic",
                   "minimax",
+                  "subq",
                 ] as LLMProviderType[]
               ).map((p) => (
                 <button
@@ -199,7 +206,9 @@ export function SettingsPanel({ onClose }: Props) {
                       ? "OpenRouter"
                       : p === "minimax"
                         ? "MiniMax"
-                        : "Anthropic"}
+                        : p === "subq"
+                          ? "SubQ"
+                          : "Anthropic"}
                 </button>
               ))}
             </div>
@@ -234,14 +243,17 @@ export function SettingsPanel({ onClose }: Props) {
           {/* ── API Key (OpenRouter / Anthropic / MiniMax) ── */}
           {(settings.provider === "openrouter" ||
             settings.provider === "anthropic" ||
-            settings.provider === "minimax") && (
+            settings.provider === "minimax" ||
+            settings.provider === "subq") && (
             <div className="settings-group">
               <div className="settings-group__label">
                 {settings.provider === "openrouter"
                   ? "OpenRouter"
                   : settings.provider === "minimax"
                     ? "MiniMax"
-                    : "Anthropic"}
+                    : settings.provider === "subq"
+                      ? "SubQ"
+                      : "Anthropic"}
               </div>
               <div className="settings-field">
                 <label className="settings-field__label">API Key</label>
@@ -259,7 +271,9 @@ export function SettingsPanel({ onClose }: Props) {
                       ? "sk-ant-..."
                       : settings.provider === "minimax"
                         ? "MiniMax API Key"
-                        : "sk-or-..."
+                        : settings.provider === "subq"
+                          ? "SubQ API Key"
+                          : "sk-or-..."
                   }
                 />
                 <p

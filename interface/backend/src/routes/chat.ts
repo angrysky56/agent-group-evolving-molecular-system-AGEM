@@ -412,6 +412,7 @@ chatRouter.post("/completions", async (req, res) => {
       else if (model.startsWith("openrouter:")) resolvedProvider = "openrouter";
       else if (model.startsWith("anthropic:")) resolvedProvider = "anthropic";
       else if (model.startsWith("minimax:")) resolvedProvider = "minimax";
+      else if (model.startsWith("subq:")) resolvedProvider = "subq";
     }
 
     const isCacheSupported = ["anthropic", "minimax"].includes(

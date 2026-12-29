@@ -32,7 +32,9 @@ export function Header({
               ? "Anthropic"
               : provider === "minimax"
                 ? "MiniMax"
-                : "OpenRouter"}
+                : provider === "subq"
+                  ? "SubQ"
+                  : "OpenRouter"}
         </span>
         <select
           className="header__select"

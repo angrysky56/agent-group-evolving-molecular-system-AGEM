@@ -43,7 +43,7 @@ const ConfigSchema = z.object({
 
   // Active Provider
   LLM_PROVIDER: z
-    .enum(["ollama", "openrouter", "anthropic", "minimax"])
+    .enum(["ollama", "openrouter", "anthropic", "minimax", "subq"])
     .default("ollama") as z.ZodType<LLMProviderType>,
   EMBEDDING_PROVIDER: z
     .enum(["ollama", "openrouter", "anthropic", "minimax"])
@@ -87,6 +87,12 @@ const ConfigSchema = z.object({
   MINIMAX_BASE_URL: z.string().default("https://api.minimax.chat/v1"),
   MINIMAX_MODEL: z.string().default("abab6.5s-chat"),
   MINIMAX_EMBEDDING_MODEL: z.string().default("embo-01"),
+
+  // SubQ (OpenAI-compatible; chat only, no embeddings endpoint)
+  SUBQ_API_KEY: z.string().default(""),
+  SUBQ_BASE_URL: z.string().default("https://api.subq.ai/v1"),
+  SUBQ_MODEL: z.string().default("subq-savant-latest"),
+  SUBQ_MAX_TOKENS: z.coerce.number().int().positive().default(32768),
 
   // Knowledge Base
   KNOWLEDGE_BASE_PATH: z
@@ -353,6 +359,16 @@ class ConfigService {
         base_url: this.#config.MINIMAX_BASE_URL,
         model: this.#config.MINIMAX_MODEL,
         embedding_model: this.#config.MINIMAX_EMBEDDING_MODEL,
+      };
+    }
+
+    if (provider === "subq") {
+      return {
+        provider,
+        api_key: this.#config.SUBQ_API_KEY,
+        base_url: this.#config.SUBQ_BASE_URL,
+        model: this.#config.SUBQ_MODEL,
+        embedding_model: "",
       };
     }
 

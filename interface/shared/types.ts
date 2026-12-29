@@ -6,7 +6,12 @@
 /* ─── LLM Provider Types ─── */
 
 /** Supported LLM provider identifiers. */
-export type LLMProviderType = "ollama" | "openrouter" | "anthropic" | "minimax";
+export type LLMProviderType =
+  | "ollama"
+  | "openrouter"
+  | "anthropic"
+  | "minimax"
+  | "subq";
 
 /** Model information returned by provider APIs. */
 export interface ModelInfo {

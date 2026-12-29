@@ -6,6 +6,7 @@
  */
 
 import type { ModelInfo, LLMProviderType } from "../../../shared/types.js";
+import OpenAI from "openai";
 import { settings } from "../config.js";
 
 /* ─── Provider Interface ─── */
@@ -1450,6 +1451,187 @@ class MinimaxProvider implements LLMProvider {
   }
 }
 
+/* ─── SubQ Provider ─── */
+
+/** Reasoning efforts SubQ's Chat Completions `reasoning_effort` accepts. */
+const SUBQ_REASONING_EFFORTS = new Set(["low", "medium", "high"]);
+
+/**
+ * SubQ Savant via the official OpenAI SDK (Chat Completions, streamed).
+ *
+ * SubQ is OpenAI-compatible at https://api.subq.ai/v1. It has no embeddings
+ * endpoint, so keep EMBEDDING_PROVIDER on another provider when using it.
+ */
+class SubQProvider implements LLMProvider {
+  readonly type: LLMProviderType = "subq";
+  #baseUrl: string;
+
+  constructor(baseUrl: string) {
+    this.#baseUrl = baseUrl.replace(/\/$/, "");
+  }
+
+  /** Build an SDK client, preferring a runtime key over the configured one. */
+  #client(headerKey?: string): OpenAI {
+    return new OpenAI({
+      apiKey: headerKey ?? settings.all.SUBQ_API_KEY,
+      baseURL: this.#baseUrl,
+      maxRetries: 2,
+    });
+  }
+
+  async chat(options: ChatCompletionOptions): Promise<ChatCompletionResult> {
+    let model = options.model ?? settings.all.SUBQ_MODEL;
+    if (model.startsWith("subq:")) model = model.substring(5);
+
+    const body: Record<string, unknown> = {
+      model,
+      messages: options.messages,
+      stream: true,
+      stream_options: { include_usage: true },
+      max_tokens: options.maxTokens ?? settings.all.SUBQ_MAX_TOKENS,
+    };
+    const effort = options.reasoning?.effort;
+    if (effort && SUBQ_REASONING_EFFORTS.has(effort)) {
+      body.reasoning_effort = effort;
+    }
+    if (options.responseFormat) body.response_format = options.responseFormat;
+    if (options.temperature !== undefined) body.temperature = options.temperature;
+    if (options.tools && options.tools.length > 0) body.tools = options.tools;
+
+    // Liveness: abort if the stream goes silent, like the OpenRouter path.
+    const READ_TIMEOUT_MS = 90_000;
+    const controller = new AbortController();
+    const onOuterAbort = () => controller.abort(options.signal?.reason);
+    options.signal?.addEventListener("abort", onOuterAbort, { once: true });
+    let lastDataTime = Date.now();
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const armTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, READ_TIMEOUT_MS);
+    };
+
+    let fullContent = "";
+    let thinking = "";
+    let finishReason: string | undefined;
+    const toolCallsMap: Record<number, any> = {};
+    let usage: ChatCompletionResult["usage"] = {
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      total_tokens: 0,
+    };
+
+    try {
+      armTimer();
+      const stream = (await this.#client(options.apiKey).chat.completions.create(
+        body as any,
+        { signal: controller.signal },
+      )) as unknown as AsyncIterable<any>;
+
+      for await (const chunk of stream) {
+        lastDataTime = Date.now();
+        armTimer();
+        const choice = chunk.choices?.[0];
+        const delta = choice?.delta ?? {};
+        if (delta.content) {
+          fullContent += delta.content;
+          options.onToken?.(delta.content);
+        }
+        const reasoning: string | undefined =
+          delta.reasoning ?? delta.reasoning_content;
+        if (reasoning) {
+          thinking += reasoning;
+          options.onThinking?.(reasoning);
+        }
+        for (const call of delta.tool_calls ?? []) {
+          const idx = call.index ?? 0;
+          toolCallsMap[idx] ??= {
+            id: call.id,
+            type: call.type ?? "function",
+            function: { name: "", arguments: "" },
+          };
+          if (call.id) toolCallsMap[idx].id = call.id;
+          if (call.function?.name) toolCallsMap[idx].function.name += call.function.name;
+          if (call.function?.arguments) {
+            toolCallsMap[idx].function.arguments += call.function.arguments;
+          }
+        }
+        if (chunk.usage) {
+          usage = {
+            prompt_tokens: chunk.usage.prompt_tokens ?? 0,
+            completion_tokens: chunk.usage.completion_tokens ?? 0,
+            total_tokens: chunk.usage.total_tokens ?? 0,
+          };
+          options.onUsage?.(usage);
+        }
+        if (choice?.finish_reason) {
+          finishReason = choice.finish_reason;
+          if (finishReason === "length") {
+            console.warn(
+              `[LLM] SubQ response truncated (finish_reason=length). Caller must retry with a smaller task or a larger output budget.`,
+            );
+          }
+        }
+      }
+    } catch (error) {
+      if (timedOut) throw new ProviderReadTimeoutError(Date.now() - lastDataTime);
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`SubQ chat failed: ${message}`);
+    } finally {
+      if (timer) clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onOuterAbort);
+    }
+
+    const toolCalls = Object.values(toolCallsMap);
+    return {
+      content: fullContent,
+      thinking: thinking || undefined,
+      tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
+      finishReason,
+      usage,
+    };
+  }
+
+  async listModels(apiKey?: string): Promise<ModelInfo[]> {
+    try {
+      const page = await this.#client(apiKey).models.list();
+      // Snap models answer the Decisions API, not Chat Completions.
+      return page.data.filter((m) => m.id.includes("savant")).map((m) => ({
+        id: m.id,
+        name: m.id,
+        provider: "subq" as const,
+        context_length: 4_000_000,
+        type: "chat" as const,
+        supports_tools: true,
+      }));
+    } catch (error) {
+      console.error("[LLM] Failed to list SubQ models:", error);
+      const fallback = settings.all.SUBQ_MODEL;
+      return [
+        {
+          id: fallback,
+          name: fallback,
+          provider: "subq",
+          context_length: 4_000_000,
+          type: "chat",
+          supports_tools: true,
+        },
+      ];
+    }
+  }
+
+  /** SubQ has no embeddings endpoint; callers treat [] as "unavailable". */
+  async getEmbedding(): Promise<number[]> {
+    console.error(
+      "[LLM] SubQ has no embeddings endpoint. Set EMBEDDING_PROVIDER to another provider.",
+    );
+    return [];
+  }
+}
+
 /* ─── Factory ─── */
 
 /** Create the appropriate LLM provider based on configuration. */
@@ -1475,6 +1657,8 @@ export function createProvider(type?: LLMProviderType): LLMProvider {
       return new MinimaxProvider(
         allConfig.MINIMAX_BASE_URL || "https://api.minimax.chat/v1",
       );
+    case "subq":
+      return new SubQProvider(allConfig.SUBQ_BASE_URL || "https://api.subq.ai/v1");
     default:
       throw new Error(`Unknown LLM provider: ${providerType}`);
   }
